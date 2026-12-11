@@ -40,6 +40,9 @@ function probeLocales() {
 }
 
 function subscribe(listener: () => void) {
+  if (!window.desktopBridge?.appleSpeech) {
+    return () => {};
+  }
   if (listeners.size === 0) window.addEventListener("focus", probeLocales);
   listeners.add(listener);
   probeLocales();
