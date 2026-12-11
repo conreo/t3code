@@ -394,10 +394,13 @@ export const make = Effect.gen(function* () {
     yield* Effect.gen(function* () {
       const { png } = yield* assets.iconPaths;
       if (Option.isNone(png)) return;
+      const icon = yield* fileSystem.readFile(png.value);
+      const current = yield* fileSystem.readFile(iconPath).pipe(Effect.option);
+      if (Option.isSome(current) && sameBytes(current.value, icon)) return;
       // The AppImage mount is temporary; the chooser needs the icon after exit.
       yield* fileSystem.makeDirectory(iconsDir, { recursive: true });
       // Electron's copyFile from app.asar extracts to a temp file it never deletes.
-      yield* fileSystem.writeFile(iconPath, yield* fileSystem.readFile(png.value));
+      yield* fileSystem.writeFile(iconPath, icon);
     }).pipe(
       Effect.catch((error) =>
         logWarning("URL handler icon install failed", { iconPath, category: error.reason._tag }),

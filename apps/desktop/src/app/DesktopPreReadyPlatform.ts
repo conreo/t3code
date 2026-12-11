@@ -110,17 +110,25 @@ export const make = Effect.gen(function* () {
           : undefined;
         if (iconPath !== undefined) {
           try {
-            NodeFS.mkdirSync(NodePath.posix.dirname(iconPath), { recursive: true });
-            // Electron's copyFileSync from app.asar extracts to a temp file it never deletes.
-            NodeFS.writeFileSync(
-              iconPath,
-              NodeFS.readFileSync(
-                NodePath.posix.join(
-                  Electron.app.getAppPath(),
-                  "apps/desktop/prod-resources/icon.png",
-                ),
+            const bundledIcon = NodeFS.readFileSync(
+              NodePath.posix.join(
+                Electron.app.getAppPath(),
+                "apps/desktop/prod-resources/icon.png",
               ),
             );
+            let existingIcon: Buffer | null = null;
+            try {
+              existingIcon = NodeFS.readFileSync(iconPath);
+            } catch {}
+            if (
+              existingIcon === null ||
+              !Buffer.isBuffer(existingIcon) ||
+              Buffer.compare(existingIcon, bundledIcon) !== 0
+            ) {
+              NodeFS.mkdirSync(NodePath.posix.dirname(iconPath), { recursive: true });
+              // Electron's copyFileSync from app.asar extracts to a temp file it never deletes.
+              NodeFS.writeFileSync(iconPath, bundledIcon);
+            }
           } catch {}
         }
         const desktopEntryPath = NodePath.posix.join(applicationsDir, linux.linuxDesktopEntryName);
@@ -164,19 +172,22 @@ export const make = Effect.gen(function* () {
           }
           execTarget = handlerPath;
         }
-        NodeFS.writeFileSync(
-          desktopEntryPath,
-          renderUrlHandlerDesktopEntry({
-            displayName: resolveDesktopAppBranding({
-              isDevelopment: linux.isDevelopment,
-              appVersion: Electron.app.getVersion(),
-            }).displayName,
-            execTarget,
-            scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
-            ...(iconPath === undefined ? {} : { iconPath }),
-          }),
-          "utf8",
-        );
+        const desktopEntryContent = renderUrlHandlerDesktopEntry({
+          displayName: resolveDesktopAppBranding({
+            isDevelopment: linux.isDevelopment,
+            appVersion: Electron.app.getVersion(),
+          }).displayName,
+          execTarget,
+          scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
+          ...(iconPath === undefined ? {} : { iconPath }),
+        });
+        let existingEntry: string | null = null;
+        try {
+          existingEntry = NodeFS.readFileSync(desktopEntryPath, "utf8");
+        } catch {}
+        if (existingEntry !== desktopEntryContent) {
+          NodeFS.writeFileSync(desktopEntryPath, desktopEntryContent, "utf8");
+        }
       } catch {}
       // Chromium caches portal identity; set it before any asynchronous initialization.
       Electron.app.setDesktopName(linux.linuxDesktopEntryName);
