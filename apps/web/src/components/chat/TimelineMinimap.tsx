@@ -1,4 +1,9 @@
-import { resolveTimelineMinimapPreview, type TimelineMinimapItem } from "./timelineMinimapItems";
+import {
+  resolveTimelineMinimapPreview,
+  resolveTimelineMinimapRestScale,
+  TIMELINE_MINIMAP_REST_SCALE_MIN,
+  type TimelineMinimapItem,
+} from "./timelineMinimapItems";
 import { useRef, useState, type MouseEvent } from "react";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
@@ -226,24 +231,44 @@ export function TimelineMinimap({
               const top = `${resolveTimelineMinimapTopPercent(index, markCount)}%`;
               const activeDistance =
                 activeMarkIndex === null ? null : Math.abs(index - activeMarkIndex);
+              let restScale = TIMELINE_MINIMAP_REST_SCALE_MIN;
+              let hasPrMilestone = false;
+              for (const item of markItems) {
+                const itemHasPr = item.hasPullRequestMilestone === true;
+                if (itemHasPr) hasPrMilestone = true;
+                const itemScale = resolveTimelineMinimapRestScale({
+                  promptLength: item.promptLength ?? 0,
+                  hasPullRequestMilestone: itemHasPr,
+                });
+                if (itemScale > restScale) restScale = itemScale;
+              }
+              const fisheyeScale =
+                activeDistance === 0
+                  ? 1
+                  : activeDistance === 1
+                    ? 0.667
+                    : activeDistance === 2
+                      ? 0.458
+                      : 0;
+              const scaleX = Math.max(restScale, fisheyeScale);
               return (
                 // Compositor-friendly on purpose: in-view state and the hover
                 // fisheye animate constantly (every scroll tick and streaming
                 // update flips a band of strips), so the strip animates only
-                // transform and opacity.
+                // scale and opacity.
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "pointer-events-none absolute left-0 h-0.5 w-6 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 after:absolute after:inset-0 after:rounded-full after:bg-foreground/55 after:opacity-0 after:transition-opacity after:duration-150 data-[in-view=true]:after:opacity-100",
-                    activeDistance === 0 ? "bg-muted-foreground/60" : "bg-muted-foreground/25",
-                    activeDistance === 0
-                      ? "scale-x-100"
-                      : activeDistance === 1
-                        ? "scale-x-[0.667]"
-                        : activeDistance === 2
-                          ? "scale-x-[0.417]"
-                          : "scale-x-[0.333]",
+                    "pointer-events-none absolute left-0 h-0.5 w-6 origin-left -translate-y-1/2 rounded-full transition-[scale] duration-150 after:absolute after:inset-0 after:rounded-full after:bg-foreground/55 after:opacity-0 after:transition-opacity after:duration-150 data-[in-view=true]:after:opacity-100",
+                    hasPrMilestone
+                      ? activeDistance === 0
+                        ? "bg-success"
+                        : "bg-success/75"
+                      : activeDistance === 0
+                        ? "bg-muted-foreground/60"
+                        : "bg-muted-foreground/25",
                   )}
+                  data-has-pr={hasPrMilestone ? "true" : undefined}
                   data-in-view="false"
                   data-minimap-strip
                   key={markItems[0]?.id ?? index}
@@ -256,7 +281,7 @@ export function TimelineMinimap({
                       }
                     };
                   }}
-                  style={{ top }}
+                  style={{ top, scale: `${scaleX.toFixed(3)} 1` }}
                 />
               );
             })}

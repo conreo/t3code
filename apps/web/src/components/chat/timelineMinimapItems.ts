@@ -11,33 +11,149 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
+import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
 import { markdownTree } from "~/markdown/wordsHast";
+import type { TimelineEntry, WorkLogEntry } from "~/session-logic";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+
+/** Resting scaleX bounds on the 24px (w-6) minimap strip: 6px to 13px, inside the 14px minimum hit strip. */
+export const TIMELINE_MINIMAP_REST_SCALE_MIN = 0.25;
+export const TIMELINE_MINIMAP_REST_SCALE_MAX = 0.542;
+
+const PROMPT_LENGTH_SAMPLE_CHARS = 2_048;
+const PR_MILESTONE_ACTIONS = new Set(["link-pr", "create-pr", "update-pr", "merge-pr"]);
 
 export interface TimelineMinimapItem {
   readonly id: string;
   readonly rowIndex: number;
   readonly userText: string | null;
   readonly assistantText: string | null;
+  readonly promptLength?: number;
+  readonly hasPullRequestMilestone?: boolean;
+}
+
+export function resolveTimelineMinimapPromptLength(userText: string | null): number {
+  if (userText === null || userText.length === 0) return 0;
+  const sample =
+    userText.length <= PROMPT_LENGTH_SAMPLE_CHARS
+      ? userText
+      : userText.slice(
+          0,
+          splitsSurrogatePair(userText, PROMPT_LENGTH_SAMPLE_CHARS)
+            ? PROMPT_LENGTH_SAMPLE_CHARS - 1
+            : PROMPT_LENGTH_SAMPLE_CHARS,
+        );
+  const plain = assistantCitationsToPlainText(
+    replaceComposerContextReferences(sample, (reference) => reference.label),
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length;
+}
+
+export function resolveTimelineMinimapRestScale(input: {
+  readonly promptLength: number;
+  readonly hasPullRequestMilestone: boolean;
+}): number {
+  if (input.hasPullRequestMilestone) {
+    return TIMELINE_MINIMAP_REST_SCALE_MAX;
+  }
+  if (input.promptLength <= 0) {
+    return TIMELINE_MINIMAP_REST_SCALE_MIN;
+  }
+  const normalized = Math.max(0, Math.min(1, (Math.log2(Math.max(2, input.promptLength)) - 1) / 7));
+  return (
+    TIMELINE_MINIMAP_REST_SCALE_MIN +
+    normalized * (TIMELINE_MINIMAP_REST_SCALE_MAX - TIMELINE_MINIMAP_REST_SCALE_MIN)
+  );
+}
+
+function isPullRequestMilestoneWorkEntry(entry: WorkLogEntry): boolean {
+  if (entry.toolLifecycleStatus === "failed" || entry.toolLifecycleStatus === "declined") {
+    return false;
+  }
+  const candidates: Array<string | null | undefined> = [entry.toolTitle, entry.label];
+  if (entry.structuredPayload?.type === "dynamic_tool") {
+    candidates.push(entry.structuredPayload.toolName);
+  }
+  for (const name of candidates) {
+    const action = resolveT3McpToolDefinition(name)?.summaryAction ?? null;
+    if (action !== null && PR_MILESTONE_ACTIONS.has(action)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectPullRequestMilestoneMessageIds(
+  timelineEntries: ReadonlyArray<TimelineEntry> | undefined,
+): ReadonlySet<string> | null {
+  if (timelineEntries === undefined) return null;
+  const ids = new Set<string>();
+  let currentUserEntryId: string | null = null;
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "user") {
+      currentUserEntryId = entry.id;
+      continue;
+    }
+    if (
+      currentUserEntryId !== null &&
+      entry.kind === "work" &&
+      isPullRequestMilestoneWorkEntry(entry.entry)
+    ) {
+      ids.add(currentUserEntryId);
+    }
+  }
+  return ids;
+}
+
+function resolveTurnHasPullRequestMilestoneInRows(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  userRowIndex: number,
+): boolean {
+  for (let index = userRowIndex + 1; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (row?.kind === "message" && row.message.role === "user") {
+      break;
+    }
+    if (row?.kind === "work") {
+      if (row.groupedEntries.some(isPullRequestMilestoneWorkEntry)) return true;
+    } else if (row?.kind === "work-live") {
+      if (
+        isPullRequestMilestoneWorkEntry(row.entry) ||
+        row.groupedEntries.some(isPullRequestMilestoneWorkEntry)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function deriveTimelineMinimapItems(
   rows: ReadonlyArray<MessagesTimelineRow>,
+  timelineEntries?: ReadonlyArray<TimelineEntry>,
 ): TimelineMinimapItem[] {
+  const milestoneMessageIds = collectPullRequestMilestoneMessageIds(timelineEntries);
   const items: TimelineMinimapItem[] = [];
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     if (row?.kind !== "message" || row.message.role !== "user") {
       continue;
     }
-
+    const userText = isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text;
     items.push({
       id: row.id,
       rowIndex: index,
-      userText: isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text,
+      userText,
       assistantText: resolveFinalAssistantTextForTurn(rows, index),
+      promptLength: resolveTimelineMinimapPromptLength(userText),
+      hasPullRequestMilestone:
+        milestoneMessageIds !== null
+          ? milestoneMessageIds.has(row.id)
+          : resolveTurnHasPullRequestMilestoneInRows(rows, index),
     });
   }
   return items;
